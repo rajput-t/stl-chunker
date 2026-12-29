@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watch it print</title>
+<style>
+:root{--ink:#e8ebee;--dim:#9da8b2;--line:#363f48;--panel:#1a1f24ee;--hot:#ff9a4d;color-scheme:dark}
+*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden;background:#14181c;color:var(--ink);font:15px/1.4 "Segoe UI",system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;cursor:grab;touch-action:none}
+button,select{font:inherit;color:var(--ink);background:#262d34;border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--hot);color:var(--hot)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--hot);outline-offset:2px}input[type=range]{accent-color:var(--hot);min-width:0}
+#top{position:fixed;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;pointer-events:none}#top>*{pointer-events:auto}
+#top h1{font-size:1.05rem;margin:0 8px 0 2px;font-weight:600}#views{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px}
+#facts{position:fixed;top:64px;left:14px;color:var(--dim);font-variant-numeric:tabular-nums;pointer-events:none}#facts b{color:var(--ink);font-weight:600}
+#key{display:grid;grid-template-columns:auto auto;gap:2px 8px;margin-top:10px;width:max-content;align-items:center}#key i{width:12px;height:12px;border-radius:3px}
+#bar{position:fixed;left:12px;right:12px;bottom:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;display:grid;gap:8px}
+#bar>div{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#time{flex:1 1 200px}#play{min-width:84px}#speed{width:170px}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}label{color:var(--dim);display:flex;gap:8px;align-items:center}
+#say{position:fixed;left:50%;bottom:130px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 14px;max-width:90vw;text-align:center}#say:empty{display:none}
+@media(max-width:640px){#key{display:none}#views{margin-left:0}}
+</style></head><body>
+<canvas id="c" tabindex="0" aria-label="3D view of the printer. Drag to turn, scroll to zoom, hold shift and drag to move."></canvas>
+<div id="top"><h1 id="title"></h1><select id="part" aria-label="Part"></select>
+<div id="views"><button id="follow" aria-pressed="false">Follow nozzle</button><button id="travel" aria-pressed="false">Show travel</button><button id="sling" aria-pressed="true">Moving bed</button><button id="home">Reset view</button></div></div>
+<div id="facts"></div><div id="say" role="status"></div>
+<div id="bar"><div><button id="play">Pause</button><input id="time" type="range" min="0" max="1" step="0.0001" value="0" aria-label="Position in the print"><span id="clock" class="num"></span></div>
+<div id="more"><button id="back" aria-label="Previous layer">◀ Layer</button><button id="next" aria-label="Next layer">Layer ▶</button><label>Speed <input id="speed" type="range" min="0" max="4.3" step="0.05" value="1"><span id="rate" class="num" style="min-width:64px"></span></label></div></div>
+<script>window.CHUNK=(...a)=>window.gotChunk(...a)</script><script src="[[FOLDER]]/index.js"></script>
+<script>
+"use strict";
+const $=q=>document.querySelector(q),W=window.WATCH,say=t=>{if($("#say").textContent!==t)$("#say").textContent=t};
+const gl=$("#c").getContext("webgl2",{antialias:true,powerPreference:"high-performance"});
+if(!W)say("The playback files are missing. Keep the [[FOLDER]] folder next to this page.");
+else if(!gl)say("This page needs WebGL 2. Turn on hardware acceleration in the browser.");
+else start();
+function start(){
+const NAMES=["Travel","Outer wall","Inner wall","Top and bottom","Infill","Support","Skirt and brim"];
+const COLORS=[[.45,.55,.65],[.20,.62,.86],[.27,.78,.62],[.93,.78,.35],[.86,.45,.42],[.58,.60,.64],[.65,.55,.85]];
+// ---------- small matrix helpers (column order, z up)
+const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s}return o};
+const persp=(f,a,n,z)=>{const t=1/Math.tan(f/2);return new Float32Array([t/a,0,0,0,0,t,0,0,0,0,(z+n)/(n-z),-1,0,0,2*z*n/(n-z),0])};
+const norm=v=>{const l=Math.hypot(...v)||1;return v.map(x=>x/l)},cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const look=(e,t)=>{const f=norm(e.map((v,i)=>v-t[i])),s=norm(cross([0,0,1],f)),u=cross(f,s);return new Float32Array([s[0],u[0],f[0],0,s[1],u[1],f[1],0,s[2],u[2],f[2],0,-dot(s,e),-dot(u,e),-dot(f,e),1])};
+function program(v,f){const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,"#version 300 es\nprecision highp float;precision highp int;\n"+s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}
+  gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));const u={};for(let i=0,n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i<n;i++){const a=gl.getActiveUniform(p,i).name;u[a.replace("[0]","")]=gl.getUniformLocation(p,a)}return{p,u}}
+const LIGHT="vec3 shade(vec3 c,vec3 n){n=normalize(n);float d=max(dot(n,normalize(vec3(-.35,-.55,.75))),0.),k=max(dot(n,normalize(vec3(.8,.3,.35))),0.);return c*(.34+.62*d+.2*k);}";
+// Each printed line is one instance: a rounded bar from the previous point to this one, cut off at the current time.
+const lines=program(`layout(location=0)in uvec3 a;layout(location=1)in uint ta;layout(location=2)in uvec3 b;layout(location=3)in uvec2 w;layout(location=4)in uint tb;
+uniform mat4 vp;uniform vec3 shift;uniform uint from,to;uniform float glow,trail;uniform vec3 colors[7];uniform bool travel;out vec3 n,c;out float hot;
+void main(){uint kind=w.y&7u;gl_Position=vec4(2.,2.,2.,1.);n=vec3(0,0,1);c=vec3(0);hot=0.;
+ if(ta>=to||tb<=from||(kind==0u&&!travel))return;
+ vec3 p=vec3(a)/200.-vec3(20,20,0),q=vec3(b)/200.-vec3(20,20,0);
+ if(tb>to)q=mix(p,q,float(to-ta)/float(tb-ta));
+ float age=tb>to?0.:float(to-tb);if(kind==0u&&age>trail)return;
+ vec2 d=q.xy-p.xy;float L=length(d);if(L<1e-4)return;d/=L;vec2 s=vec2(-d.y,d.x);
+ float wide=kind==0u?.12:float(w.x)/100.,high=kind==0u?.12:float(w.y>>3u)*.02;
+ int v=gl_VertexID,f=v/6,i=v%6;int side=f+((i==1||i==2||i==4)?1:0);bool end=(i==2||i==4||i==5);
+ float x=side==0||side==3?1.:.72,sg=side<2?-1.:1.;bool upper=side==1||side==2;
+ vec3 o=end?q:p;o.xy+=s*sg*x*wide*.5+d*(end?1.:-1.)*wide*.3;o.z+=upper?0.:-high;
+ n=vec3(s*sg*(upper?.55:1.),upper?.85:.0);c=colors[kind];hot=kind==0u?0.:exp(-age/glow);gl_Position=vp*vec4(o+shift,1.);}`,
+ `in vec3 n,c;in float hot;out vec4 o;${LIGHT}void main(){vec3 k=shade(c,n);o=vec4(mix(k,vec3(1.,.55,.2)*1.15,hot*.9),1.);}`);
+const solid=program(`layout(location=0)in vec3 p;layout(location=1)in vec3 m;layout(location=2)in vec3 k;uniform mat4 vp;uniform vec3 shift;uniform vec4 tint;out vec3 n,c;void main(){n=m;c=mix(k,tint.rgb,tint.a);gl_Position=vp*vec4(p+shift,1.);}`,
+ `in vec3 n,c;out vec4 o;${LIGHT}void main(){o=vec4(shade(c,n),1.);}`);
+// ---------- solid shapes: bed, frame, hot end
+function shape(tris){const d=new Float32Array(tris),va=gl.createVertexArray();gl.bindVertexArray(va);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,d,gl.STATIC_DRAW);
+  for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12)}gl.bindVertexArray(null);return{va,n:d.length/9}}
+const face=(o,pts,c)=>{const n=norm(cross(pts[1].map((v,i)=>v-pts[0][i]),pts[2].map((v,i)=>v-pts[0][i])));for(let i=2;i<pts.length;i++)for(const p of[pts[0],pts[i-1],pts[i]])o.push(...p,...n,...c)};
+function box(o,a,b,c){const[x,y,z]=a,[X,Y,Z]=b;face(o,[[x,y,Z],[X,y,Z],[X,Y,Z],[x,Y,Z]],c);face(o,[[x,Y,z],[X,Y,z],[X,y,z],[x,y,z]],c);face(o,[[x,y,z],[X,y,z],[X,y,Z],[x,y,Z]],c);face(o,[[X,Y,z],[x,Y,z],[x,Y,Z],[X,Y,Z]],c);face(o,[[X,y,z],[X,Y,z],[X,Y,Z],[X,y,Z]],c);face(o,[[x,Y,z],[x,y,z],[x,y,Z],[x,Y,Z]],c)}
+function round(o,at,axis,len,r0,r1,c,k=20){const pt=(t,h,r)=>{const q=[Math.cos(t)*r,Math.sin(t)*r,h],p=axis==2?q:axis==0?[q[2],q[0],q[1]]:[q[1],q[2],q[0]];return p.map((v,i)=>v+at[i])};
+  for(let i=0;i<k;i++){const a=i/k*6.28319,b=(i+1)/k*6.28319;face(o,[pt(a,0,r0),pt(b,0,r0),pt(b,len,r1),pt(a,len,r1)],c);face(o,[pt(0,0,0),pt(b,0,r0),pt(a,0,r0)],c);face(o,[pt(0,len,0),pt(a,len,r1),pt(b,len,r1)],c)}}
+const[BX,BY,BZ]=W.bed,DARK=[.27,.29,.33],METAL=[.62,.64,.67],BLUE=[.16,.30,.52];
+let o=[];box(o,[0,0,-4],[BX,BY,-.25],[.17,.18,.20]);for(let i=0;i<=BX;i+=20)box(o,[i-.15,0,-.25],[i+.15,BY,-.2],[.30,.32,.35]);for(let i=0;i<=BY;i+=20)box(o,[0,i-.15,-.25],[BX,i+.15,-.2],[.30,.32,.35]);
+box(o,[BX/2-70,25,-14],[BX/2+70,BY-25,-10],METAL);for(const x of[18,BX-18])for(const y of[18,BY-18])round(o,[x,y,-24],2,18,9,9,BLUE);const bed=shape(o);
+o=[];const px=[-52,BX+32],back=BY/2+38,topZ=BZ+95;for(const x of px)box(o,[x,back,-62],[x+20,back+40,topZ],DARK);box(o,[px[0],back,topZ],[px[1]+20,back+20,topZ+20],DARK);
+box(o,[BX/2-20,-55,-52],[BX/2+20,BY+55,-32],DARK);for(const y of[-30,BY+20])box(o,[px[0],y,-62],[px[1]+20,y+20,-42],DARK);box(o,[px[0],BY/2-60,-62],[px[0]+20,BY/2+110,-42],DARK);box(o,[px[1],BY/2-60,-62],[px[1]+20,BY/2+110,-42],DARK);
+round(o,[BX/2-35,back+10,topZ+62],0,70,32,32,[.20,.62,.86],36);for(const x of[-38,35])round(o,[BX/2+x,back+10,topZ+62],0,3,62,62,[.24,.26,.29],36);box(o,[BX/2-45,back+6,topZ+18],[BX/2-40,back+14,topZ+66],METAL);box(o,[BX/2+40,back+6,topZ+18],[BX/2+45,back+14,topZ+66],METAL);const frame=shape(o);
+o=[];box(o,[px[0]-6,back-20,34],[px[1]+26,back,54],[.36,.38,.43]);const beam=shape(o);           // rides up with z
+const BRASS=[.88,.68,.30];o=[];round(o,[0,0,0],2,3,.35,3,BRASS,24);round(o,[0,0,3],2,4,4.2,4.2,BRASS,6);const tip=shape(o);  // kept slim so the line being laid stays in sight
+o=[];round(o,[0,0,7],2,4,2.4,2.4,METAL);box(o,[-7,-6,10],[7,10,20],[.70,.72,.75]);box(o,[-19,-13,22],[19,18,60],DARK);box(o,[-15,-16,25],[15,-13,55],BLUE);round(o,[0,0,60],2,16,3,3,METAL);const head=shape(o);
+o=[];box(o,[-19,12,30],[19,40,60],DARK);const carriage=shape(o);                                 // joins hot end and beam
+// ---------- the print, streamed in pieces
+const pool=new Map();let P=null,pi=0,now=0,playing=true,mode="print",speed=10,done=0;
+window.gotChunk=(id,s,i,b64)=>{const c=pool.get(id+s+i);if(!c)return;const r=Uint8Array.from(atob(b64),x=>x.charCodeAt(0));c.u16=new Uint16Array(r.buffer);c.u32=new Uint32Array(r.buffer);
+  c.va=gl.createVertexArray();gl.bindVertexArray(c.va);c.buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,c.buf);gl.bufferData(gl.ARRAY_BUFFER,r,gl.STATIC_DRAW);
+  [[0,3,gl.UNSIGNED_SHORT,0],[1,1,gl.UNSIGNED_INT,8],[2,3,gl.UNSIGNED_SHORT,12],[3,2,gl.UNSIGNED_BYTE,18],[4,1,gl.UNSIGNED_INT,20]].forEach(([l,n,t,at])=>{gl.enableVertexAttribArray(l);gl.vertexAttribIPointer(l,n,t,12,at);gl.vertexAttribDivisor(l,1)});
+  gl.bindVertexArray(null);if(s==="s"){c.u16=c.u32=null}c.ready=true;dirty=true};
+function need(s,i){const k=P.id+s+i;let c=pool.get(k);if(!c){c={ready:false,used:frameNo};pool.set(k,c);const e=document.createElement("script");e.src=`${W.folder}/${P.id}_${s}${i}.js`;e.onload=()=>e.remove();e.onerror=()=>{e.remove();c.failed=true;say("A playback file is missing: "+e.src.split("/").pop())};document.head.append(e)}c.used=frameNo;return c}
+function tidy(){for(const[k,c]of pool)if(c.ready&&(!k.startsWith(P?P.id+"s":"~"))&&frameNo-c.used>120||c.ready&&P&&!k.startsWith(P.id)&&frameNo-c.used>120){gl.deleteBuffer(c.buf);gl.deleteVertexArray(c.va);pool.delete(k)}}
+const at=(list,t,f)=>{let a=0,b=list.length-1;while(a<b){const m=(a+b+1)>>1;f(list[m])<=t?a=m:b=m-1}return a};
+function nozzle(c,info,t){const n=info.count,u=c.u32,T=t*1000;let a=0,b=n-1;while(a<b){const m=(a+b+1)>>1;u[m*3+2]<=T?a=m:b=m-1}const j=Math.min(a+1,n-1),t0=u[a*3+2],t1=u[j*3+2],f=t1>t0?Math.min((T-t0)/(t1-t0),1):0;
+  const g=(i,k)=>c.u16[i*6+k]/200-(k<2?20:0),kind=(c.u16[j*6+3]>>8)&7,p=[0,1,2].map(k=>g(a,k)+(g(j,k)-g(a,k))*f),l=Math.hypot(g(j,0)-g(a,0),g(j,1)-g(a,1));return{p,kind,v:t1>t0?l/(t1-t0)*1000:0}}
+// ---------- camera and controls
+const cam={yaw:-.65,tilt:.42,dist:620,to:[BX/2,BY/2,60]},eye=()=>{const c=Math.cos(cam.tilt);return[cam.to[0]+cam.dist*c*Math.sin(cam.yaw),cam.to[1]-cam.dist*c*Math.cos(cam.yaw),cam.to[2]+cam.dist*Math.sin(cam.tilt)]};
+let dirty=true,frameNo=0,follow=false,sling=1,ease=1,travel=false;
+function home(){cam.yaw=-.65;cam.tilt=.42;if(mode==="join"){const s=A.size;cam.to=[0,0,s[2]/2];cam.dist=Math.hypot(...s)*2.4}else{const h=P.z[P.z.length-1];cam.to=[BX/2,BY/2,Math.min(h/2+15,90)];cam.dist=follow?90:Math.max(300,Math.hypot(P.reach,h)*1.6+170)}dirty=true}
+const cv=$("#c"),fingers=new Map();
+cv.onpointerdown=e=>{fingers.set(e.pointerId,[e.clientX,e.clientY]);cv.setPointerCapture(e.pointerId)};cv.onpointerup=cv.onpointercancel=e=>fingers.delete(e.pointerId);cv.oncontextmenu=e=>e.preventDefault();
+cv.onpointermove=e=>{const q=fingers.get(e.pointerId);if(!q)return;const dx=e.clientX-q[0],dy=e.clientY-q[1];
+  if(fingers.size===2){const r=[...fingers].find(([k])=>k!==e.pointerId)[1],d0=Math.hypot(q[0]-r[0],q[1]-r[1]),d1=Math.hypot(e.clientX-r[0],e.clientY-r[1]);zoom(d0/d1)}
+  else if(e.shiftKey||e.buttons&6){const k=cam.dist*.0011,c=Math.cos(cam.yaw),s=Math.sin(cam.yaw);cam.to[0]-=dx*k*c;cam.to[1]-=dx*k*s;cam.to[2]+=dy*k}
+  else{cam.yaw-=dx*.006;cam.tilt=Math.max(.02,Math.min(1.5,cam.tilt+dy*.006))}fingers.set(e.pointerId,[e.clientX,e.clientY]);dirty=true};
+const zoom=k=>{cam.dist=Math.max(12,Math.min(5000,cam.dist*k));dirty=true};cv.addEventListener("wheel",e=>{e.preventDefault();zoom(Math.exp(e.deltaY*.0012))},{passive:false});
+cv.onkeydown=e=>{const m={ArrowLeft:()=>cam.yaw-=.1,ArrowRight:()=>cam.yaw+=.1,ArrowUp:()=>cam.tilt=Math.min(1.5,cam.tilt+.08),ArrowDown:()=>cam.tilt=Math.max(.02,cam.tilt-.08),"+":()=>zoom(.85),"-":()=>zoom(1.18)," ":()=>play(!playing)}[e.key];if(m){e.preventDefault();m();dirty=true}};
+const press=(b,v)=>b.setAttribute("aria-pressed",v);
+function play(v){playing=v;if(v&&atEnd()){now=0;done=0}$("#play").textContent=v?"Pause":"Play";dirty=true}
+const atEnd=()=>mode==="join"?now>=A.cuts.length:now>=P.seconds;
+$("#play").onclick=()=>play(!playing);$("#home").onclick=home;$("#follow").onclick=()=>{follow=!follow;press($("#follow"),follow);home()};
+$("#travel").onclick=()=>{travel=!travel;press($("#travel"),travel);dirty=true};$("#sling").onclick=()=>{sling=1-sling;press($("#sling"),!!sling);dirty=true};
+const total=()=>mode==="join"?A.cuts.length:P.seconds;$("#time").oninput=e=>{now=e.target.value*total();done=0;dirty=true};
+$("#speed").oninput=e=>{speed=10**e.target.value;speed=speed<20?Math.round(speed):Math.round(speed/10)*10;$("#rate").textContent=speed.toLocaleString("en")+"x";dirty=true};$("#speed").oninput({target:$("#speed")});
+const layer=()=>at(P.start,now,x=>x);const jump=d=>{const l=Math.max(0,Math.min(P.z.length-1,layer()+d));now=P.start[l]+.01;done=0;dirty=true};$("#next").onclick=()=>jump(1);$("#back").onclick=()=>jump(-1);
+$("#title").textContent=W.title;document.title="Watch it print: "+W.title;
+W.parts.forEach((p,i)=>$("#part").add(new Option(p.name,i)));if(W.assembly&&W.assembly.cuts.length)$("#part").add(new Option("Joining the parts","join"));
+$("#part").onchange=e=>open(e.target.value);
+function open(v){now=0;done=0;say("");$("#part").value=v;mode=v==="join"?"join":"print";if(mode==="print"){pi=+v;P=W.parts[pi]}else ready();const j=mode==="join";$("#more").style.display=j?"none":"";for(const b of["follow","travel","sling"])$("#"+b).style.display=j?"none":"";$("#facts").innerHTML="";home()}
+const hms=s=>{s=Math.round(s);return`${Math.floor(s/3600)}:${String(Math.floor(s/60)%60).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`};
+// ---------- drawing
+const Z=[0,0,0,0];function put(s,vp,shift,tint=Z){gl.uniform3fv(solid.u.shift,shift);gl.uniform4fv(solid.u.tint,tint);gl.bindVertexArray(s.va);gl.drawArrays(gl.TRIANGLES,s.first||0,s.n)}
+function view(){const d=Math.min(devicePixelRatio||1,2),w=Math.round(cv.clientWidth*d),h=Math.round(cv.clientHeight*d);if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}gl.viewport(0,0,w,h);gl.clearColor(.079,.094,.11,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);return mul(persp(.7,w/h,Math.max(cam.dist*.02,1),cam.dist*4+2500),look(eye(),cam.to))}
+let spot={p:[BX/2,BY/2,30],kind:0,v:0};
+function drawPrint(dt){
+  const di=at(P.d,now,c=>c.t0),info=P.d[di],cur=need("d",di);
+  if(cur.ready)spot=nozzle(cur,info,now);
+  const lower=di>0?need("d",di-1):null;if(di+1<P.d.length)need("d",di+1);
+  const wantEase=sling&&speed<=60?1:0;if(ease!==wantEase){const k=dt/.4;ease=wantEase?Math.min(1,ease+k):Math.max(0,ease-k);dirty=true}
+  const dy=ease*(BY/2-spot.p[1]),shift=[0,dy,0];
+  if(follow){const k=Math.min(1,dt*(speed>60?1.2:5));for(let i=0;i<3;i++)cam.to[i]+=(spot.p[i]+(i==1?dy:0)-cam.to[i])*k}
+  const vp=view();gl.useProgram(solid.p);gl.uniformMatrix4fv(solid.u.vp,false,vp);
+  put(bed,vp,shift);const N=[spot.p[0],spot.p[1]+dy,spot.p[2]];
+  if(!follow){put(frame,vp,[0,0,0]);if(ease>.5){put(beam,vp,[0,0,spot.p[2]]);put(carriage,vp,[N[0],N[1],N[2]])}}put(tip,vp,N);if(!follow)put(head,vp,N);
+  gl.useProgram(lines.p);const u=lines.u,to=Math.floor(now*1000);gl.uniformMatrix4fv(u.vp,false,vp);gl.uniform3fv(u.shift,shift);gl.uniform3fv(u.colors,COLORS.flat());gl.uniform1f(u.glow,Math.max(900*speed*.6,400));gl.uniform1f(u.trail,Math.max(1500*speed,4000));gl.uniform1i(u.travel,travel?1:0);
+  const run=(c,n)=>{if(n>0){gl.bindVertexArray(c.va);gl.drawArraysInstanced(gl.TRIANGLES,0,18,n)}};
+  // every move for this stretch and the one before; the outer shell for everything below
+  let base=now;if(cur.ready){base=info.t0;const l=at(info.first.map((f,i)=>P.start[info.layer+i]),now,x=>x),n=(info.first[l+1]??info.count)-1;gl.uniform1ui(u.from,0);gl.uniform1ui(u.to,to);run(cur,n)}
+  if(lower&&lower.ready&&cur.ready){base=P.d[di-1].t0;run(lower,P.d[di-1].count-1)}
+  gl.uniform1ui(u.from,0);gl.uniform1ui(u.to,Math.min(to,Math.round(base*1000)));P.s.forEach((s,i)=>{if(s.t0<base){const c=need("s",i);if(c.ready)run(c,s.count-1)}});
+  const l=layer();$("#facts").innerHTML=`Layer <b>${l+1}</b> of ${P.z.length}<br>Height <b>${P.z[l].toFixed(2)}</b> mm<br>Nozzle <b>${spot.v.toFixed(0)}</b> mm/s<br>${NAMES[spot.kind]}<div id="key">${COLORS.map((c,i)=>i?`<i style="background:rgb(${c.map(v=>v*255|0)})"></i>${NAMES[i]}`:"").join("")}</div>`;
+  $("#clock").textContent=hms(now)+" / "+hms(P.seconds);return cur.ready||cur.failed}
+// ---------- joining the parts
+const A=W.assembly;let pieces=null,peg=null;
+function ready(){if(pieces)return;const raw=Uint8Array.from(atob(A.mesh),c=>c.charCodeAt(0)),v=new Float32Array(raw.buffer),t=[];const s=A.size;
+  let k=0;pieces=A.lengths.map((n,i)=>{const h=(i*.618034)%1*6.2832,col=[0,2.09,4.19].map(p=>.6+.22*Math.cos(h+p)),out=[];for(let e=k+n;k<e;k+=3){const q=[0,1,2].map(j=>[v[(k+j)*3]-s[0]/2,v[(k+j)*3+1]-s[1]/2,v[(k+j)*3+2]]);face(out,q,col)}return shape(out)});
+  peg=A.dowels.map(([c,a,b,d,len,x,y,z])=>{const out=[],ax=A.cuts[c].axis,p=[x-s[0]/2,y-s[1]/2,z];p[ax]-=len/2;round(out,p,ax,len,d/2,d/2,[.95,.88,.72],12);return{...shape(out),c,a,b}})}
+function drawJoin(){const n=A.cuts.length,unit=Math.max(...A.size)*.16,smooth=x=>x*x*(3-2*x);
+  const open=A.cuts.map((c,i)=>1-smooth(Math.max(0,Math.min(1,(now-(n-1-i))/.8)))),off=pieces.map(()=>[0,0,0]);
+  A.cuts.forEach((c,i)=>{const g=unit*c.gap*open[i]/2;c.low.forEach(p=>off[p][c.axis]-=g);c.high.forEach(p=>off[p][c.axis]+=g)});
+  const step=Math.min(Math.floor(now),n-1),c=A.cuts[n-1-step],busy=new Set(now>=n?[]:[...c.low,...c.high]),vp=view();gl.useProgram(solid.p);gl.uniformMatrix4fv(solid.u.vp,false,vp);
+  pieces.forEach((p,i)=>put(p,vp,off[i],busy.size&&!busy.has(i)?[.25,.28,.31,.72]:Z));peg.forEach(p=>put(p,vp,off[p.a].map((v,k)=>(v+off[p.b][k])/2)));
+  const w=[["left","right"],["front","back"],["lower","upper"]][c.axis],k=A.dowels.filter(d=>d[0]===n-1-step).length;
+  $("#clock").textContent=`Step ${step+1} of ${n}`;say(now>=n?"Finished.":`Step ${step+1}: join the ${w[0]} side to the ${w[1]} side with ${k} dowels.`)}
+let last=performance.now();
+function tick(t){const dt=Math.min((t-last)/1000,.1);last=t;frameNo++;
+  if(playing||dirty||follow){dirty=false;
+    if(mode==="join"){if(playing)now=Math.min(now+dt/2.2,A.cuts.length);drawJoin();if(playing&&atEnd())play(false)}
+    else{const ok=drawPrint(dt);if(!ok){say("Loading…");dirty=true}else{if($("#say").textContent==="Loading…")say("");
+      if(playing){now=Math.min(now+dt*speed,P.seconds);if(atEnd()){done+=dt;const nx=pi+1<W.parts.length?pi+1:$("#part").querySelector("[value=join]")?"join":null;if(done>1.5){if(nx===null)play(false);else open(nx)}else say(nx===null?"Finished.":nx==="join"?"All parts printed.":"Part finished. Next: "+W.parts[nx].name)}}}}
+    $("#time").value=now/total()}
+  if(frameNo%60===0)tidy();requestAnimationFrame(tick)}
+new ResizeObserver(()=>dirty=true).observe(cv);
+open("0");if(matchMedia("(prefers-reduced-motion:reduce)").matches)play(false);
+window.sim={set(o){if("part"in o)open(String(o.part));if("at"in o)now=o.at*total();if("speed"in o)speed=o.speed;if("play"in o)play(o.play);if("follow"in o&&o.follow!==follow)$("#follow").click();if("travel"in o)travel=o.travel;Object.assign(cam,o.cam||{});dirty=true},pool,get now(){return now},get P(){return P}};
+requestAnimationFrame(tick)}
+</script></body></html>

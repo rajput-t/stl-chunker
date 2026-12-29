@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>stl-chunker</title><link rel="icon" href="data:,">
+<style>
+:root{--bg:#f6f7f8;--ink:#1c2126;--dim:#59636d;--line:#d3d9de;--panel:#fff;--mark:#a34400;--on:#fff;--bad:#b3261e;--stage:#eceff1}
+[data-theme=dark]{--bg:#15191d;--ink:#e6eaed;--dim:#9ba7b1;--line:#323b43;--panel:#1d2328;--mark:#ffa566;--on:#22150b;--bad:#ff9d94;--stage:#111518;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif;display:grid;grid-template:auto 1fr/minmax(0,1fr) 410px;height:100vh}
+header{grid-column:1/-1;display:flex;gap:10px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:1.05rem;margin:0;margin-right:auto}h2{font-size:1rem;margin:0 0 8px}p{margin:6px 0}
+button,select,input,textarea{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 11px;min-width:0}
+button{cursor:pointer;white-space:nowrap}button:hover:not(:disabled){border-color:var(--dim)}button:disabled{opacity:.45;cursor:default}
+button.go{background:var(--mark);border-color:var(--mark);color:var(--on);font-weight:600}
+[aria-pressed=true],[aria-selected=true]{border-color:var(--mark);color:var(--mark)}
+:focus-visible{outline:2px solid var(--mark);outline-offset:2px}input[type=range]{padding:0;accent-color:var(--mark)}input[type=checkbox]{accent-color:var(--mark)}
+#stage{position:relative;background:var(--stage);min-height:0;display:flex;flex-direction:column}
+#tabs{display:flex;gap:8px;padding:10px 16px;flex-wrap:wrap}
+#show{position:relative;flex:1;min-height:0}#show>*{position:absolute;inset:0;width:100%;height:100%;border:0}
+canvas{cursor:grab;touch-action:none}
+#facts{inset:auto auto 12px 16px!important;width:auto!important;height:auto!important;color:var(--dim);pointer-events:none;font-variant-numeric:tabular-nums}
+#drop{display:grid;place-content:center;justify-items:center;gap:12px;text-align:center;padding:24px}
+#drop strong{font-size:1.35rem;font-weight:600}#drop span{color:var(--dim);max-width:44ch}
+body.over #stage{outline:3px dashed var(--mark);outline-offset:-12px}
+aside{border-left:1px solid var(--line);min-height:0;display:flex;flex-direction:column}#scroll{flex:1;overflow-y:auto;min-height:0}#act{border:0;border-top:1px solid var(--line);background:var(--panel)}#act .go{flex:1}#act pre{max-height:140px}
+section{padding:16px;border-bottom:1px solid var(--line)}
+.row{display:flex;gap:8px;align-items:center}.row>input:not([type=checkbox]),.row>select{flex:1}
+.field{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px;align-items:center;margin:8px 0}.field>span,.dim{color:var(--dim)}
+.field input[type=number]{width:100%}.unit{display:flex;gap:6px;align-items:center}.unit input{flex:1;width:0!important}
+.cut{border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0;display:grid;gap:8px}.cut input[type=range]{flex:1}.cut input[type=number]{flex:0 0 82px}
+summary{cursor:pointer;color:var(--dim);padding:4px 0}textarea{width:100%;min-height:70px;font:13px/1.5 Consolas,monospace}
+.bad{color:var(--bad)}.list{display:grid;gap:6px;max-height:300px;overflow:auto;margin-top:8px}.list button{text-align:left;white-space:normal;overflow-wrap:anywhere}
+progress{width:100%;height:8px;accent-color:var(--mark)}pre{font:12px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;color:var(--dim);margin:6px 0}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}td,th{text-align:left;padding:5px 8px 5px 0;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:600}
+a{color:var(--mark)}ul{padding-left:18px;margin:6px 0}.name{font-weight:600;overflow-wrap:anywhere}
+@media(max-width:900px){body{display:block;height:auto}#stage{height:60vh}aside{border:0}}
+</style></head><body>
+<header><h1>stl-chunker</h1><button id="dark" aria-pressed="true">Dark mode</button></header>
+<main id="stage">
+ <div id="tabs" role="tablist" hidden><button role="tab" data-tab="model">Model</button><button role="tab" data-tab="parts">Parts</button><button role="tab" data-tab="watch">Watch it print</button></div>
+ <div id="show">
+  <div id="drop"><strong>Drop a 3D model here</strong><span>STL, 3MF, OBJ, STEP, PLY, OFF, GLB, or a ZIP that holds one. A link or a file path works too.</span><button id="browse">Choose a file</button></div>
+  <canvas id="view" tabindex="0" hidden aria-label="3D view of the model. Drag or use the arrow keys to turn, scroll to zoom."></canvas><div id="facts" hidden></div>
+  <iframe id="parts" title="Parts pulled apart" hidden></iframe><iframe id="watch" title="Print playback" hidden></iframe>
+ </div>
+</main>
+<aside><div id="scroll">
+ <section><h2>Model</h2>
+  <form id="from" class="row"><input id="text" aria-label="Link or file path" placeholder="Paste a link or a file path" autocomplete="off" spellcheck="false"><button>Open</button><button id="other" type="button">Browse</button></form>
+  <input id="file" type="file" hidden accept=".stl,.3mf,.obj,.step,.stp,.ply,.off,.glb,.zip">
+  <div id="opening" role="status"></div>
+  <div id="loaded" hidden><p class="name" id="name"></p>
+   <label class="field"><span>File is in</span><select id="unit"><option value="1">millimetres</option><option value="10">centimetres</option><option value="25.4">inches</option><option value="1000">metres</option></select></label>
+   <label class="field"><span>Resize to</span><span class="unit"><input id="percent" type="number" min="0.1" step="any" value="100"> %</span></label>
+   <p id="hint" class="dim"></p></div>
+ </section>
+ <fieldset id="options" disabled style="border:0;margin:0;padding:0;min-width:0">
+ <section><h2>Cuts</h2><p class="dim">Cuts are placed for you. Add one to choose where a joint goes. More are added only if a part still doesn't fit.</p>
+  <div id="cuts"></div><button id="addcut" type="button">Add a cut</button></section>
+ <section><h2>Printing</h2>
+  <label class="field"><span>Printer in Cura</span><select id="printer"></select></label>
+  <label class="field"><span>Supports</span><select id="supports"><option value="">As set in Cura</option><option value="tree">Tree</option><option value="normal">Normal</option><option value="off">Off</option></select></label>
+  <label class="field"><span>Bed adhesion</span><select id="adhesion"><option value="">As set in Cura</option><option value="none">None</option><option value="skirt">Skirt</option><option value="brim">Brim</option><option value="raft">Raft</option></select></label>
+  <label class="field"><span>Layer height</span><span class="unit"><input id="layer" type="number" min="0.04" max="1" step="any"> mm</span></label>
+  <label class="field"><span>Infill</span><span class="unit"><input id="infill" type="number" min="0" max="100" step="any"> %</span></label>
+  <label class="field"><span>Thicken a thin shell by</span><span class="unit"><input id="thicken" type="number" min="0" max="50" step="any" value="0"> mm</span></label>
+  <p class="dim">Thickening adds wall on the inside only. 9 mm makes room for dowels in a helmet or mask.</p>
+  <details><summary>More settings</summary>
+   <div class="field"><span>Largest part</span><span class="unit"><input id="sx" aria-label="Width" type="number" min="41" value="200" step="any"><input id="sy" aria-label="Depth" type="number" min="41" value="200" step="any"><input id="sz" aria-label="Height" type="number" min="41" value="230" step="any"> mm</span></div>
+   <label class="field"><span>Gap around dowels</span><span class="unit"><input id="clearance" type="number" min="0" max="2" step="any" value="0.2"> mm</span></label>
+   <label class="field"><span>Simplify within</span><span class="unit"><input id="detail" type="number" min="0" max="5" step="any" value="0.05"> mm</span></label>
+   <label class="field"><span>Parts sliced at once</span><input id="jobs" type="number" min="1" max="16" value="2"></label>
+   <label class="row"><input id="playback" type="checkbox" checked> Make the 3D playback</label>
+   <p><label for="settings">Other Cura settings, one per line</label></p><textarea id="settings" spellcheck="false" placeholder="speed_print=60"></textarea></details>
+ </section></fieldset>
+ <section id="done" hidden><h2>Result</h2><div id="result"></div></section>
+ <section id="past" hidden><h2>Earlier prints</h2><div class="list" id="earlier"></div></section>
+ </div><section id="act"><div class="row"><button id="plan" disabled>Preview the cuts</button><button id="make" class="go" disabled>Make G-code</button></div>
+  <div id="status" role="status"></div>
+  <div id="busy" hidden><progress id="bar"></progress><div class="row"><span id="clock" class="dim" style="flex:1"></span><button id="cancel">Cancel</button></div></div>
+  <details id="logbox" hidden><summary>Details</summary><pre id="log"></pre></details></section>
+</aside>
+<script>
+"use strict";
+const $=q=>document.querySelector(q),make=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const store={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+const time=s=>{const m=Math.round(s/60);return m>=60?`${Math.floor(m/60)} h ${String(m%60).padStart(2,"0")} min`:`${m} min`};
+const mm=v=>v>=100?v.toFixed(0):v.toFixed(1),AX="xyz",WAY=["left to right (x)","front to back (y)","bottom to top (z)"];
+let model=null,setup={bed:[220,220,250]},cuts=[],result=null,polling=0,tab="model";
+
+async function call(path,body,raw){
+  let r;try{r=await fetch(path,body===undefined?{}:{method:"POST",headers:{"X-Stl-App":"1"},body:raw?body:JSON.stringify(body)})}
+  catch{throw Error("stl-app is not running. Start it again, then reload this page.")}
+  const d=await r.json();if(!r.ok)throw Error(d.error||"Something went wrong");return d}
+const say=(where,text,bad)=>{const e=$(where);if(e.textContent!==text)e.textContent=text;e.className=bad?"bad":"dim"};
+const trouble=(where,fn)=>async(...a)=>{try{await fn(...a)}catch(e){say(where,e.message,true)}};
+
+// ---- opening a model
+const open_=trouble("#opening",async text=>{if(!text.trim())return say("#opening","Paste a link or a file path first.",true);
+  $("#opening").replaceChildren();await call("/api/open",{text});watchTask()});
+const upload=trouble("#opening",async f=>{if(!f)return;say("#opening",`Copying ${f.name}`);
+  try{await call("/api/upload?name="+encodeURIComponent(f.name),f,true)}finally{$("#file").value=""}watchTask()});
+$("#from").onsubmit=e=>{e.preventDefault();open_($("#text").value)};
+$("#other").onclick=$("#browse").onclick=()=>$("#file").click();$("#file").onchange=e=>upload(e.target.files[0]);
+let depth=0;const carries=e=>[...e.dataTransfer.types].some(t=>t==="Files"||t==="text/uri-list"||t==="text/plain");
+addEventListener("dragenter",e=>{if(carries(e)){depth++;document.body.classList.add("over")}});
+addEventListener("dragleave",()=>{if(--depth<=0){depth=0;document.body.classList.remove("over")}});
+addEventListener("dragover",e=>e.preventDefault());
+addEventListener("drop",e=>{e.preventDefault();depth=0;document.body.classList.remove("over");
+  if(e.dataTransfer.files.length)upload(e.dataTransfer.files[0]);
+  else{const t=(e.dataTransfer.getData("text/uri-list")||e.dataTransfer.getData("text/plain")).split("\n")[0].trim();if(t){$("#text").value=t;open_(t)}}});
+addEventListener("paste",e=>{if(e.clipboardData.files.length){e.preventDefault();upload(e.clipboardData.files[0])}
+  else if(!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){const t=e.clipboardData.getData("text").trim();if(t){$("#text").value=t;open_(t)}}});
+
+async function gotModel(m){
+  if(model&&model.id===m.id)return;
+  const fresh=await (await fetch("/api/shape?"+m.id)).arrayBuffer();
+  model=m;cuts=[];view.load(new Float32Array(fresh));
+  $("#unit").value="1";$("#percent").value=100;$("#name").textContent=m.name;$("#loaded").hidden=false;$("#options").disabled=false;
+  $("#text").value="";$("#done").hidden=true;result=null;tabs();choose("model");drawCuts();sized()}
+const scale=()=>+$("#unit").value*(+$("#percent").value||0)/100,size=()=>model.size.map(v=>v*scale());
+function sized(){if(!model)return;const s=size(),big=Math.max(...s),L=limits();
+  $("#facts").textContent=`${s.map(mm).join(" x ")} mm, ${model.triangles.toLocaleString("en")} triangles`;
+  say("#hint",!(big>0)?"Enter a size above 0%.":big<15?"That is tiny. Check whether the file is in inches or metres.":big>5000?"That is over 5 metres. Check the unit.":
+    s.every((v,i)=>v<=L[i])?"Fits the printer in one piece.":"Larger than one part can be, so it will be cut.",!(big>0)||big<15||big>5000);
+  $("#hint").hidden=false;cuts.forEach(c=>c.sync());buttons();view.draw()}
+const limits=()=>["#sx","#sy","#sz"].map(q=>+$(q).value||1);
+["#unit","#percent","#sx","#sy","#sz"].forEach(q=>$(q).addEventListener("input",()=>{sized()}));
+
+// ---- cuts: a position is kept as a share of the model, so it survives a change of unit
+function drawCuts(){const box=$("#cuts");box.replaceChildren();
+  cuts.forEach((c,i)=>{const d=make("div",null,"cut"),top=make("div",null,"row"),axis=make("select"),del=make("button","Remove");
+    axis.setAttribute("aria-label",`Direction of cut ${i+1}`);WAY.forEach((w,k)=>axis.add(new Option("Split "+w,k)));axis.value=c.axis;axis.onchange=()=>{c.axis=+axis.value;drawCuts();view.draw()};
+    del.type="button";del.onclick=()=>{cuts.splice(i,1);cuts.forEach(x=>{if(x.on>=0){const k=x.of===c;if(k){x.on=-1;x.of=null}else x.on=cuts.indexOf(x.of)}});drawCuts();view.draw()};
+    top.append(axis,del);d.append(top);
+    const auto=make("label",null,"row"),tick=make("input");tick.type="checkbox";tick.checked=c.auto;tick.onchange=()=>{c.auto=tick.checked;drawCuts();view.draw()};auto.append(tick,"Find the best spot near the middle");d.append(auto);
+    c.sync=()=>{};
+    if(!c.auto){const r=make("div",null,"row"),s=make("input"),n=make("input");s.type="range";s.min=.01;s.max=.99;s.step=.001;s.value=c.at;n.type="number";n.step="any";n.min=0;
+      s.setAttribute("aria-label","Position");n.setAttribute("aria-label","Position in mm");c.sync=()=>{n.value=(c.at*size()[c.axis]).toFixed(1)};c.sync();
+      s.oninput=()=>{c.at=+s.value;c.sync();cuts.forEach(x=>x!==c&&x.sync());view.draw()};n.oninput=()=>{const v=+n.value/size()[c.axis];if(v>0&&v<1){c.at=v;s.value=v;view.draw()}};n.onchange=()=>c.sync();r.append(s,n,"mm");d.append(r)}
+    const earlier=cuts.slice(0,i).filter(x=>!x.auto);
+    if(c.of&&!earlier.includes(c.of)){c.of=null;c.on=-1}
+    if(earlier.length){const f=make("label",null,"field"),w=make("select");w.add(new Option("Whole model",""));
+      earlier.forEach(x=>{const k=cuts.indexOf(x),names=[["Left","Right"],["Front","Back"],["Bottom","Top"]][x.axis];names.forEach((name,h)=>w.add(new Option(`${name} of cut ${k+1}`,`${k},${h}`)))});
+      w.value=c.of?`${cuts.indexOf(c.of)},${c.side}`:"";w.onchange=()=>{if(w.value){const[k,h]=w.value.split(",");c.on=+k;c.of=cuts[k];c.side=+h}else{c.on=-1;c.of=null}view.draw()};f.append(make("span","Applies to"),w);d.append(f)}
+    d.prepend(make("strong",`Cut ${i+1}`));box.append(d)})}
+$("#addcut").onclick=()=>{const s=size(),L=limits(),a=s.map((v,i)=>v/L[i]/(1+9*cuts.filter(c=>c.axis===i).length));cuts.push({axis:a.indexOf(Math.max(...a)),at:.5,auto:false,on:-1,of:null,side:1,sync(){}});drawCuts();choose("model");view.draw()};
+const cutText=c=>{const s=size();return AX[c.axis]+(c.auto?"":"="+(c.at*s[c.axis]).toFixed(2))+(c.of?`@${AX[c.of.axis]}${c.side?">":"<"}${(c.of.at*s[c.of.axis]).toFixed(2)}`:"")};
+
+// ---- running
+const val=q=>$(q).value;
+const options=plan_only=>({plan_only,scale:scale(),size:limits(),cuts:cuts.map(cutText),printer:val("#printer"),supports:val("#supports"),adhesion:val("#adhesion"),
+  layer:val("#layer"),infill:val("#infill"),thicken:val("#thicken"),clearance:val("#clearance"),detail:val("#detail"),jobs:val("#jobs"),watch:$("#playback").checked,settings:val("#settings")});
+const start=only=>trouble("#status",async()=>{say("#status","");$("#done").hidden=true;await call("/api/run",options(only));watchTask()});
+$("#plan").onclick=start(true);$("#make").onclick=start(false);
+$("#cancel").onclick=trouble("#status",async()=>{$("#cancel").disabled=true;await call("/api/cancel",{})});
+let running=false;
+function buttons(){const ok=model&&!running&&!setup.error&&scale()>0;$("#plan").disabled=$("#make").disabled=!ok;$("#from button").disabled=$("#other").disabled=$("#browse").disabled=running}
+const LINES=[[/^Reading/,"Reading the model"],[/^Thickening/,"Thickening the inside"],[/^Choosing cuts/,"Choosing the cuts"],[/^Slicing/,"Slicing with Cura"],[/^Preparing/,"Preparing the 3D playback"]];
+function progress(log){let step="Starting",files=0,done=0;
+  for(const l of log){const s=LINES.find(x=>x[0].test(l));if(s)step=s[1];const n=/: (\d+) files$/.exec(l);if(n)files=+n[1];if(files&&/^  (part|dowels)_\d+: /.test(l))done++}
+  if(step==="Slicing with Cura"&&files){$("#bar").max=files;$("#bar").value=done;return `Slicing with Cura: ${done} of ${files} files done`}
+  $("#bar").removeAttribute("value");return step}
+let polls=0;
+async function watchTask(){const me=++polling;let miss=0;
+  for(;;){let s;try{s=await call("/api/state");miss=0}catch(e){if(++miss>3){running=false;buttons();say("#status",e.message,true);return}await new Promise(r=>setTimeout(r,1000));continue}
+    if(me!==polling)return;const t=s.task;
+    try{if(s.model&&(!t||t.kind==="run"||t.status!=="running"))await gotModel(s.model);if(t)await showTask(t)}
+    catch(e){say("#opening",e.message,true);running=false;buttons();return}
+    if(!t||t.status!=="running")return;await new Promise(r=>setTimeout(r,500))}}
+async function showTask(t){running=t.status==="running";buttons();$("#busy").hidden=!running;if(!running)$("#cancel").disabled=false;
+  const last=t.log[t.log.length-1]||"";$("#clock").textContent=t.seconds<90?`${Math.round(t.seconds)} s`:time(t.seconds);
+  if(t.kind==="open"){$("#logbox").hidden=true;$("#bar").removeAttribute("value");
+    if(running)say("#opening",last||"Opening");
+    else if(t.status==="failed")say("#opening",/^[a-z]+ /.test(t.error)?t.error[0].toUpperCase()+t.error.slice(1):t.error,true);
+    else if(t.status==="cancelled")say("#opening","Cancelled.");
+    else if(t.status==="choose"){say("#opening",`${t.result.options.length} models found. Choose one:`);const l=make("div",null,"list");
+      t.result.options.forEach(o=>{const b=make("button",o.label);b.title=o.ref;b.onclick=()=>open_(o.ref);l.append(b)});$("#opening").append(l)}
+    else say("#opening","");return}
+  $("#logbox").hidden=false;const pre=$("#log"),text=t.log.join("\n");if(pre.textContent!==text){pre.textContent=text;pre.scrollTop=1e6}
+  if(running)say("#status",progress(t.log));
+  else if(t.status==="cancelled")say("#status","Cancelled. No G-code was kept.");
+  else if(t.status==="failed"){say("#status",t.error,true)}
+  else{say("#status",t.result.alarm||"",!!t.result.alarm);results(t.result);choose("parts");$("#done").scrollIntoView({block:"start"});past().catch(()=>{})}}
+
+function results(r){result=r;const box=$("#result"),base="/files/"+encodeURIComponent(r.folder)+"/";box.replaceChildren();$("#done").hidden=false;
+  const parts=r.parts.filter(p=>!p.name.startsWith("dowels")).length,sum=k=>r.parts.reduce((a,p)=>a+(p[k]||0),0);
+  box.append(make("p",`${r.model}: ${parts} part${parts===1?"":"s"}, ${r.joints} joint${r.joints===1?"":"s"}`+(r.sliced?`, ${time(sum("seconds"))}, ${sum("grams").toFixed(0)} g.`:". Not sliced yet."),"name"));
+  const t=make("table"),h=t.insertRow();["File","Size, mm",...(r.sliced?["Time","Filament"]:["Side on bed"])].forEach(x=>h.append(make("th",x)));
+  r.parts.forEach(p=>{const w=t.insertRow(),a=make("a",p.name);a.href=base+(r.sliced?`gcode/${p.name}.gcode`:`stl/${p.name}.stl`);a.download="";w.insertCell().append(a);
+    w.insertCell().textContent=p.size.map(v=>v.toFixed(0)).join(" x ");if(r.sliced){w.insertCell().textContent=time(p.seconds);w.insertCell().textContent=p.grams.toFixed(0)+" g"}else w.insertCell().textContent=p.side;
+    if(p.warn.length){const c=t.insertRow().insertCell();c.colSpan=4;c.className="bad";c.textContent=`${p.name}: ${p.warn.join("; ")}`}});
+  box.append(t);if(r.notes.length){const u=make("ul");r.notes.forEach(n=>u.append(make("li",n,/^WARNING/.test(n)?"bad":"dim")));box.append(u)}
+  const row=make("p",null,"row"),f=make("button","Open the folder"),a=make("a","Joining order and full report");f.onclick=trouble("#status",()=>call("/api/folder",{folder:r.folder}));a.href=base+"assembly.html";a.target="_blank";row.append(f,a);box.append(row);
+  $("#parts").src=base+"assembly.html?"+r.when+"#view";$("#watch").removeAttribute("src");tabs()}
+
+// ---- tabs
+function tabs(){$("#tabs").hidden=!result;for(const b of $("#tabs").children)b.hidden=b.dataset.tab==="watch"?!(result&&result.watch):b.dataset.tab==="model"&&!model}
+function choose(t){tab=t;for(const b of $("#tabs").children)b.setAttribute("aria-selected",b.dataset.tab===t);
+  $("#drop").hidden=!!model||t!=="model";$("#view").hidden=$("#facts").hidden=!model||t!=="model";$("#parts").hidden=t!=="parts";$("#watch").hidden=t!=="watch";
+  if(t==="watch"&&!$("#watch").getAttribute("src"))$("#watch").src="/files/"+encodeURIComponent(result.folder)+"/watch.html?"+result.when;
+  if(t!=="watch"&&$("#watch").getAttribute("src"))$("#watch").removeAttribute("src");   // playback keeps the graphics card busy
+  view.draw()}
+for(const b of $("#tabs").children)b.onclick=()=>choose(b.dataset.tab);
+
+// ---- 3D view
+const view=(()=>{const cv=$("#view"),gl=cv.getContext("webgl2",{antialias:true});let n=0,yaw=.6,tilt=.4,zoom=1,ext=[1,1,1],wait=0;
+  if(!gl)return{load(){say("#opening","The 3D view needs WebGL 2. Everything else still works.",true)},draw(){}};
+  const sh=(t,c)=>{const x=gl.createShader(t);gl.shaderSource(x,c);gl.compileShader(x);return x},pr=gl.createProgram();
+  gl.attachShader(pr,sh(gl.VERTEX_SHADER,`#version 300 es
+in vec3 p;uniform vec3 k,o,m;uniform mat3 r;uniform vec2 s;uniform float z;out vec3 q;void main(){q=r*(p*k+o-m);gl_Position=vec4(q.x*s.x,q.y*s.y,-q.z*z,1.);}`));
+  gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;in vec3 q;uniform vec4 c;uniform float flat_;out vec4 f;void main(){float l=1.;if(flat_<.5){vec3 n=normalize(cross(dFdx(q),dFdy(q)));l=.4+.6*abs(dot(n,normalize(vec3(.3,.5,.8))));}f=vec4(c.rgb*l*c.a,c.a);}`));
+  gl.linkProgram(pr);gl.useProgram(pr);const U={};for(const k of["k","o","m","r","s","z","c","flat_"])U[k]=gl.getUniformLocation(pr,k);
+  const at=gl.getAttribLocation(pr,"p"),vao=()=>{const v=gl.createVertexArray(),b=gl.createBuffer();gl.bindVertexArray(v);gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.enableVertexAttribArray(at);gl.vertexAttribPointer(at,3,gl.FLOAT,false,0,0);return[v,b]};
+  const [body,buf]=vao(),[box]=vao();
+  const E=[0,0,0,1,0,0, 1,0,0,1,1,0, 1,1,0,0,1,0, 0,1,0,0,0,0, 0,0,1,1,0,1, 1,0,1,1,1,1, 1,1,1,0,1,1, 0,1,1,0,0,1, 0,0,0,0,0,1, 1,0,0,1,0,1, 1,1,0,1,1,1, 0,1,0,0,1,1],F=[0,0,0,1,0,0,1,1,0,0,0,0,1,1,0,0,1,0];
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([...E,...F]),gl.STATIC_DRAW);gl.enable(gl.DEPTH_TEST);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  function paint(){wait=0;if(cv.hidden||!model)return;const d=devicePixelRatio||1,w=Math.round(cv.clientWidth*d),h=Math.round(cv.clientHeight*d);if(!w||!h)return;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+    const u=scale();if(!(u>0))return;const S=size(),L=limits(),m=S.map(v=>v/2),R=Math.max(Math.hypot(...S),Math.hypot(...L)*.6)/2,dark=document.documentElement.dataset.theme==="dark";
+    gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    const c=Math.cos(yaw),s=Math.sin(yaw),C=Math.cos(tilt),T=Math.sin(tilt),k=.88*zoom/R;
+    gl.uniformMatrix3fv(U.r,false,[c,s*T,-s*C, -s,c*T,-c*C, 0,C,T]);gl.uniform3fv(U.m,m);gl.uniform2f(U.s,k*Math.min(1,h/w),k*Math.min(1,w/h));gl.uniform1f(U.z,.25/R);
+    const put=(size,at,col)=>{gl.uniform3fv(U.k,size);gl.uniform3fv(U.o,at);gl.uniform4fv(U.c,col)};
+    gl.uniform1f(U.flat_,0);gl.bindVertexArray(body);put([u,u,u],[0,0,0],[.5,.66,.78,1]);gl.drawArrays(gl.TRIANGLES,0,n);
+    gl.bindVertexArray(box);gl.uniform1f(U.flat_,1);const g=dark?.62:.4;put(L,[(S[0]-L[0])/2,(S[1]-L[1])/2,0],[g,g,g,1]);gl.drawArrays(gl.LINES,0,24);
+    gl.enable(gl.BLEND);gl.depthMask(false);
+    cuts.forEach(q=>{const lo=[0,0,0],hi=[...S];if(q.of){const p=q.of.at*S[q.of.axis];if(q.side)lo[q.of.axis]=p;else hi[q.of.axis]=p}
+      const x=(q.auto?.5:q.at)*S[q.axis],a=[0,1,2].filter(i=>i!==q.axis),pad=.03*R,M=[0,0,0,0,0,0,0,0,0];
+      // the unit square lies in xy: send its x and y to the two axes of the cut
+      const rot=[c,s*T,-s*C, -s,c*T,-c*C, 0,C,T],col=i=>rot.slice(i*3,i*3+3);gl.uniformMatrix3fv(U.r,false,[...col(a[0]),...col(a[1]),...col(q.axis)]);
+      gl.uniform3f(U.m,m[a[0]],m[a[1]],m[q.axis]);put([hi[a[0]]-lo[a[0]]+2*pad,hi[a[1]]-lo[a[1]]+2*pad,1],[lo[a[0]]-pad,lo[a[1]]-pad,x],[1,.55,.2,q.auto?.2:.42]);gl.drawArrays(gl.TRIANGLES,24,6)});
+    gl.depthMask(true);gl.disable(gl.BLEND)}
+  const draw=()=>{if(!wait)wait=requestAnimationFrame(paint)};
+  let drag=null;cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)};cv.onpointerup=cv.onpointercancel=()=>drag=null;
+  const turn=(a,b)=>{yaw+=a;tilt=Math.max(-1.55,Math.min(1.55,tilt+b));draw()};
+  cv.onpointermove=e=>{if(!drag)return;turn((e.clientX-drag[0])*.008,(e.clientY-drag[1])*.008);drag=[e.clientX,e.clientY]};
+  cv.onkeydown=e=>{const m={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,-.1],ArrowDown:[0,.1]}[e.key];if(m){e.preventDefault();turn(...m)}};
+  cv.addEventListener("wheel",e=>{e.preventDefault();zoom=Math.max(.4,Math.min(12,zoom*Math.exp(-e.deltaY*.0015)));draw()},{passive:false});
+  new ResizeObserver(draw).observe(cv);
+  return{draw,load(P){n=P.length/3;zoom=1;gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,P,gl.STATIC_DRAW);draw()}}})();
+
+// ---- start
+function dark(on){document.documentElement.dataset.theme=on?"dark":"light";$("#dark").setAttribute("aria-pressed",on);store.set("dark",on?1:0);view.draw();
+  if($("#parts").src&&result){try{$("#parts").contentDocument.documentElement.dataset.theme=on?"dark":"light"}catch{}}}
+$("#dark").onclick=()=>dark(document.documentElement.dataset.theme!=="dark");
+async function past(){setup=await call("/api/setup");const l=$("#earlier");l.replaceChildren();$("#past").hidden=!setup.earlier.length;
+  setup.earlier.forEach(r=>{const b=make("button",`${r.folder.replace(/_print$/,"")}: ${r.parts.length} files, ${r.sliced?"G-code ready":"cuts only"}, ${new Date(r.when*1000).toLocaleDateString()}`);
+    b.onclick=()=>{say("#status","");results(r);choose("parts");$("#done").scrollIntoView({block:"start"})};l.append(b)})}
+trouble("#status",async()=>{dark(store.get("dark")!=="0");await past();
+  setup.printers.forEach(p=>$("#printer").add(new Option(p,p)));$("#printer").value=setup.printer||"";
+  if(setup.error)say("#status",setup.error,true);else{$("#layer").placeholder=`Cura: ${setup.layer}`;$("#infill").placeholder=`Cura: ${setup.infill}`;
+    ["#sx","#sy","#sz"].forEach((q,i)=>{$(q).max=setup.bed[i];if(+$(q).value>setup.bed[i])$(q).value=setup.bed[i]})}
+  buttons();watchTask()})();
+</script></body></html>

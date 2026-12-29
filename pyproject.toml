@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stl-chunker"
+version = "0.1.0"
+description = "Cut an oversized STL into printable, doweled parts and slice them with Cura"
+requires-python = ">=3.10"
+dependencies = ["numpy", "trimesh", "scipy", "networkx", "manifold3d>=3", "pymeshfix", "lxml", "cascadio"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+stl-chunker = "stl_chunker.cli:main"
+stl-watch = "stl_chunker.watch:main"
+stl-app = "stl_chunker.app:main"
+
+[tool.setuptools]
+packages = ["stl_chunker"]
+
+[tool.setuptools.package-data]
+stl_chunker = ["*.html"]

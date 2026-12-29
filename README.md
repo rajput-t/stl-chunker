@@ -4,6 +4,12 @@ Cuts an STL that is too big for the printer into parts that fit, adds dowel join
 everything with your own UltiMaker Cura printer setup. The default part size is 200 x 200 x 230 mm,
 for a Creality Ender 3 Pro.
 
+![A 261 mm wide planter with a chosen cut through the middle](docs/model.png)
+
+| The parts, with times and filament | The nozzle playback |
+|---|---|
+| ![Five parts pulled apart, showing the dowel holes](docs/parts.png) | ![Part 1 half printed, coloured by line type](docs/watch.png) |
+
 ```
 stl-chunker model.stl --plan-only     # look at the cuts first
 stl-chunker model.stl                 # then produce the G-code
@@ -29,6 +35,21 @@ Double-click `Start stl-app.bat` (or run `stl-app`). The page runs on your compu
 
 It reads STL, 3MF, OBJ, STEP, PLY, OFF, GLB and ZIP. If a ZIP or a web page holds several models, it
 asks which one you want. Results go to `prints/`, and sliced results are never written over.
+
+### Cura settings
+
+![Cura's settings in the page](docs/settings.png)
+
+The **Cura settings** tab lists Cura's print settings with your profile's values, in Cura's order. You can search
+them, or show the Basic, Advanced or Expert set. Settings that depend on a changed one follow it, and
+values outside Cura's limits are refused.
+
+- Changes apply to what you slice from the page. Your Cura profile stays as it is.
+- **Save to Cura** writes them into your Cura profile. Close Cura first. The old files are copied to
+  `prints/cura-backups/`; to go back, copy them into `%APPDATA%\cura\<version>\user`.
+- Machine settings, start and end G-code, and dual extrusion can only be changed in Cura.
+
+### Links
 
 Links work when they lead to the file itself, or to a page with a direct link to it. GitHub, Google
 Drive and Dropbox share links are turned into file links. Sites that need a sign-in or a button press,
@@ -115,4 +136,8 @@ It shows the planned path, not physics: it cannot predict warping, stringing or 
 
 ## Tests
 
-`pytest`. The slicing test is skipped when Cura is not installed.
+`pytest`. Tests that need Cura are skipped when it is not installed. Those that change settings work on a copy.
+
+## Licence
+
+[GNU AGPL v3](LICENSE), because the mesh repair uses `pymeshfix`, which has the same licence.

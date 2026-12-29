@@ -79,6 +79,8 @@ def run(a):
         print("Thickening the inside")
         model = thicken.thicken(model, a.thicken)
         notes.append(f"walls thickened by {a.thicken:g} mm on the inside; the outside is unchanged")
+    if overrides:
+        notes.append("changed from your Cura profile: " + ", ".join(f"{k}={v}" for k, v in overrides.items()))
     size = mesh.dims(model)
     print("Choosing cuts")
     parts, cuts, crumbs = plan.split(model, cfg, orders=orders)

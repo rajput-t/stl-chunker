@@ -1,9 +1,11 @@
 import http.client
 import json
+import shutil
 import threading
 import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 import trimesh
@@ -166,26 +168,79 @@ def test_wrong_file_gets_an_answer(web):
 
 
 def test_options_become_a_command():
-    args = app.command("m.stl", "out", {"cuts": ["y=160", "x@y>160"], "supports": "tree", "infill": 0,
-                                        "settings": "speed_print = 60\n\n", "plan_only": True})
-    for wanted in ("--cut=x@y>160", "--set=support_structure=tree", "--set=infill_sparse_density=0",
-                   "--set=speed_print=60", "--plan-only"):
+    args = app.command("m.stl", "out", {"cuts": ["y=160", "x@y>160"], "plan_only": True,
+                                        "settings": {"speed_print": "60"}})
+    for wanted in ("--cut=x@y>160", "--set=speed_print=60", "--plan-only"):
         assert wanted in args
-    for bad in ({"cuts": ["q"]}, {"size": [1, 2, 3]}, {"scale": 0}, {"settings": "nonsense"}, {"infill": "x"}):
+    for bad in ({"cuts": ["q"]}, {"size": [1, 2, 3]}, {"scale": 0}, {"settings": {"a b": "1"}}, {"thicken": "x"}):
         with pytest.raises(ValueError):
             app.command("m.stl", "out", bad)
 
 
-def test_upload_to_gcode(web):
+@pytest.fixture
+def copied_cura(tmp_path, monkeypatch):
+    """A copy of the user's Cura files, so that no test can touch the real ones."""
     try:
-        cura.Profile()
+        real = cura.Profile().user_dir
     except cura.CuraError as err:
         pytest.skip(str(err))
+    copy = tmp_path / "cura" / real.name
+    for sub in ("machine_instances", "extruders", "user", "quality_changes", "definition_changes", "materials",
+                "variants", "quality", "intent", "definitions"):
+        if (real / sub).exists():
+            shutil.copytree(real / sub, copy / sub)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(cura, "cura_is_open", lambda: False)
+    return copy
+
+
+def test_settings_follow_a_change(copied_cura, web):
+    call, _, _ = web
+
+    def ask(changes):
+        status, body = call("POST", "/api/settings", {"settings": changes})
+        body = json.loads(body)
+        return status, {r["key"]: r for r in body["rows"]} if status == 200 else body["error"]
+    before, after = ask({})[1], ask({"speed_print": "80", "adhesion_type": "brim"})[1]
+    assert len(before) > 300
+    assert after["speed_print"]["value"] == 80 and after["speed_print"]["cura"] == before["speed_print"]["value"]
+    assert after["speed_infill"]["value"] != before["speed_infill"]["value"]
+    assert after["brim_width"]["used"] and not before["brim_width"]["used"] or before["adhesion_type"]["value"] == "brim"
+    for bad in ({"speed_print": "-1"}, {"speed_print": "fast"}, {"wall_line_count": "2.5"}, {"nope": "1"},
+                {"support_enable": "=1"}, {"adhesion_type": "glue"}, {"infill_angles": "[__import__('os')]"},
+                {"machine_start_gcode": "{1}"}, {"layer_height": "nan"}):
+        status, error = ask(bad)
+        assert status == 400 and error, bad
+
+
+def test_saving_to_cura_changes_only_what_was_asked(copied_cura, web, monkeypatch):
+    call, _, tmp = web
+    files = sorted((copied_cura / "user").glob("*.cfg"))
+    old = {f: dict(cura._ini(f)["values"]) for f in files}
+    text = {f.name: f.read_bytes() for f in files}
+    change = {"infill_sparse_density": "17", "adhesion_type": "brim", "infill_angles": "45, 135"}
+    monkeypatch.setattr(cura, "cura_is_open", lambda: True)
+    assert call("POST", "/api/save-settings", {"settings": change})[0] == 400
+    assert {f.name: f.read_bytes() for f in files} == text
+    monkeypatch.setattr(cura, "cura_is_open", lambda: False)
+    status, body = call("POST", "/api/save-settings", {"settings": change})
+    assert status == 200, body
+    now = {f: dict(cura._ini(f)["values"]) for f in files}
+    moved = {k: v for f in files for k, v in now[f].items() if old[f].get(k) != v}
+    assert moved.items() <= {"infill_sparse_density": "17", "adhesion_type": "brim", "infill_angles": "[45, 135]"}.items()
+    assert all(old[f].keys() <= now[f].keys() for f in files)
+    p = cura.Profile()
+    assert (p.get("infill_sparse_density"), p.get("adhesion_type"), p.get("infill_angles")) == (17, "brim", [45, 135])
+    backup = Path(json.loads(body)["backup"])
+    assert all(f.read_bytes() == text[f.name] for f in backup.iterdir()) and len(list(backup.iterdir())) == 2
+
+
+def test_upload_to_gcode(web, copied_cura):
     call, wait, tmp = web
     assert call("POST", "/api/upload?name=bar.stl", box((70, 30, 20)))[0] == 200
     assert wait()["result"]["triangles"] == 12
     assert len(call("GET", "/api/shape")[1]) == 12 * 36
-    options = {"size": [45, 45, 45], "adhesion": "skirt"}
+    options = {"size": [45, 45, 45], "settings": {"adhesion_type": "skirt"}}
     assert call("POST", "/api/run", {**options, "plan_only": True})[0] == 200
     planned = wait()
     assert planned["status"] == "done", planned

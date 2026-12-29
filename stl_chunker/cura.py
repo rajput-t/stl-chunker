@@ -11,7 +11,9 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -29,6 +31,10 @@ MATERIAL_KEYS = {  # names used in Cura's material files -> setting names
 }
 
 
+EDITABLE = ("float", "int", "bool", "enum", "[int]")
+HIDDEN = ("machine_settings", "dual", "ppr", "command_line_settings")   # not print settings for one extruder
+
+
 class CuraError(RuntimeError):
     pass
 
@@ -43,6 +49,13 @@ def find_install():
     if not found:
         raise CuraError("UltiMaker Cura was not found. Install it, or pass --cura <folder>.")
     return max(found, key=_version)
+
+
+def cura_is_open():
+    if os.name != "nt":
+        return False
+    run = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
+    return any(line.lower().startswith(('"ultimaker-cura', '"cura.exe')) for line in run.stdout.splitlines())
 
 
 def _ini(path):
@@ -75,7 +88,7 @@ class Profile:
             raise CuraError(f"Cura has no printer called {self.printer!r}. It has: {', '.join(machines)}")
         glob = [v for _, v in sorted(machines[self.printer]["containers"].items(), key=lambda kv: int(kv[0]))]
 
-        self.defs = {}
+        self.defs, self.tree, self.groups = {}, [], {}
         self._load_definition(glob[-1], "definitions")
         extruder = []
         for f in sorted((self.user_dir / "extruders").glob("*.extruder.cfg")):
@@ -85,6 +98,7 @@ class Profile:
         if not extruder:
             raise CuraError(f"Cura's extruder settings for {self.printer!r} were not found.")
         self._load_definition(extruder[-1], "extruders")
+        self.user_files = {True: extruder[0], False: glob[0]}   # by "settable per extruder"
         self.names = {"quality": extruder[3], "material": extruder[4], "nozzle": extruder[5]}
         self.extruder = [self._container(c) for c in extruder[:-1]]
         self.globals = [self._container(c) for c in glob[:-1]]
@@ -102,12 +116,17 @@ class Profile:
         if "inherits" in data:
             self._load_definition(data["inherits"], folder)
 
-        def walk(settings):
+        def walk(settings, group=None, depth=0):
             for key, item in settings.items():
                 props = {k: v for k, v in item.items() if k != "children"}
-                if props.get("type") != "category":
-                    self._define(key, props)
-                walk(item.get("children", {}))
+                if props.get("type") == "category":
+                    self.groups[key] = props["label"]
+                    walk(item.get("children", {}), key)
+                    continue
+                if key not in self.defs:
+                    self.tree.append((key, group, depth))
+                self._define(key, props)
+                walk(item.get("children", {}), group, depth + 1)
         walk(data.get("settings", {}))
         for key, props in data.get("overrides", {}).items():
             self._define(key, props)
@@ -232,6 +251,114 @@ class Profile:
                 value = json.dumps(value)
             out[key] = str(value)
         return out
+
+    # --- changing settings ------------------------------------------------------
+    def _limit(self, key, name, default=None):
+        value = self.defs[key].get(name, default)
+        try:
+            return self._eval(value) if isinstance(value, str) else value
+        except Exception:   # a few formulas need parts of Cura that are not here
+            return default
+
+    def check(self):
+        """Test every override against Cura's own type and limits, and tidy its text. Raises ValueError."""
+        for key, text in self.overrides.items():
+            d = self.defs.get(key)
+            if not d:
+                raise ValueError(f"Cura has no setting called {key}")
+            kind, name, text = d.get("type"), d.get("label", key), text.strip()
+            if kind == "bool":
+                if text.lower() not in ("true", "false"):
+                    raise ValueError(f"{name} must be true or false")
+                text = text.capitalize()
+            elif kind in ("float", "int"):
+                try:
+                    number = float(text)
+                except ValueError:
+                    raise ValueError(f"{name} must be a number") from None
+                if not math.isfinite(number) or kind == "int" and number != int(number):
+                    raise ValueError(f"{name} must be a {'whole ' if kind == 'int' else ''}number")
+                text = str(int(number)) if number == int(number) else str(number)
+            elif kind == "enum":
+                if text not in d["options"]:
+                    raise ValueError(f"{name} must be one of: {', '.join(d['options'])}")
+            elif kind == "[int]":
+                if not re.fullmatch(r"\[?\s*(-?\d+\s*(,\s*-?\d+\s*)*)?\]?", text):
+                    raise ValueError(f"{name} must be whole numbers with commas between them, such as 45, 135")
+                text = f"[{text.strip('[] ')}]"
+            else:
+                raise ValueError(f"{name} can only be changed in Cura")
+            self.overrides[key] = text
+        for key in self.overrides:   # limits may depend on the other changes
+            d, value = self.defs[key], self.get(key)
+            if d["type"] in ("float", "int"):
+                low, high = self._limit(key, "minimum_value"), self._limit(key, "maximum_value")
+                unit = " " + d["unit"] if d.get("unit") else ""
+                if isinstance(low, (int, float)) and value < low - 1e-9:
+                    raise ValueError(f"{d['label']} must be at least {low:g}{unit}")
+                if isinstance(high, (int, float)) and value > high + 1e-9:
+                    raise ValueError(f"{d['label']} must be at most {high:g}{unit}")
+
+    def listing(self):
+        """The print settings in Cura's order, with their values now."""
+        levels = {}
+        for level in ("expert", "advanced", "basic"):
+            path = self.resources / "setting_visibility" / f"{level}.cfg"
+            if path.exists():
+                cfg = configparser.ConfigParser(interpolation=None, allow_no_value=True)
+                cfg.read(path, encoding="utf-8")
+                levels.update({key: level for s in cfg.sections() for key in cfg[s]})
+        out = []
+        for key, group, depth in self.tree:
+            d = self.defs[key]
+            if group in HIDDEN or d["type"] not in EDITABLE:
+                continue
+            row = {"key": key, "group": self.groups[group], "depth": depth, "label": d["label"], "type": d["type"],
+                   "about": d.get("description", ""), "unit": d.get("unit", ""), "level": levels.get(key, "all"),
+                   "value": self.get(key), "used": bool(self._limit(key, "enabled", True))}
+            if d["type"] == "enum":
+                row["options"] = d["options"]
+            if d["type"] in ("float", "int"):
+                low, high = self._limit(key, "minimum_value_warning"), self._limit(key, "maximum_value_warning")
+                row["unusual"] = (isinstance(low, (int, float)) and row["value"] < low - 1e-9
+                                  or isinstance(high, (int, float)) and row["value"] > high + 1e-9)
+            out.append(row)
+        return out
+
+    def save(self, backups):
+        """Write the overrides into Cura's own files, as if they had been typed there. Returns the backup folder."""
+        self.check()
+        if not self.overrides:
+            raise ValueError("Nothing has been changed")
+        if cura_is_open():
+            raise ValueError("Close Cura first. While it is open it would write its old settings back.")
+        jobs = {}
+        for key, value in self.overrides.items():
+            name = self.user_files[bool(self.defs[key].get("settable_per_extruder", True))]
+            path = self.user_dir / "user" / (quote_plus(name) + ".inst.cfg")
+            if not path.exists():
+                raise CuraError(f"Cura's file {path.name} is missing. Open Cura once, close it, and try again.")
+            jobs.setdefault(path, {})[key] = value
+        folder = Path(backups) / time.strftime("%Y-%m-%d_%H-%M-%S")
+        folder.mkdir(parents=True, exist_ok=True)
+        for path in jobs:
+            shutil.copy2(path, folder / path.name)
+        try:
+            for path, values in jobs.items():
+                cfg = _ini(path)
+                if not cfg.has_section("values"):
+                    cfg.add_section("values")
+                for key, value in values.items():
+                    cfg["values"][key] = value
+                fresh = path.with_name(path.name + ".new")
+                with open(fresh, "w", encoding="utf-8") as f:
+                    cfg.write(f)
+                os.replace(fresh, path)
+        except OSError:
+            for path in jobs:
+                shutil.copy2(folder / path.name, path)
+            raise
+        return folder
 
     # --- slicing ----------------------------------------------------------------
     def slice(self, stl, gcode, threads=4):

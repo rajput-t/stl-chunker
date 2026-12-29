@@ -22,12 +22,6 @@ from .cura import CuraError, Profile
 
 PAGE = Path(__file__).with_name("app.html")
 PORT = 8377
-SIMPLE = {   # choices on the page -> Cura settings
-    "supports": {"tree": {"support_enable": "true", "support_structure": "tree"},
-                 "normal": {"support_enable": "true", "support_structure": "normal"},
-                 "off": {"support_enable": "false"}},
-    "adhesion": {k: {"adhesion_type": k} for k in ("none", "skirt", "brim", "raft")}}
-
 
 def number(value, name, low, high):
     try:
@@ -53,19 +47,9 @@ def command(model, out, o):
     for cut in o.get("cuts", []):
         plan.parse_cut(cut)
         args.append(f"--cut={cut}")
-    settings = {}
-    for key, choices in SIMPLE.items():
-        settings.update(choices.get(o.get(key), {}))
-    if o.get("infill") not in (None, ""):
-        settings["infill_sparse_density"] = f"{number(o['infill'], 'Infill', 0, 100):g}"
-    if o.get("layer") not in (None, ""):
-        settings["layer_height"] = f"{number(o['layer'], 'Layer height', 0.04, 1):g}"
-    for line in str(o.get("settings", "")).splitlines():
-        if line.strip():
-            key, eq, value = line.partition("=")
-            if not eq or not re.fullmatch(r"\w+", key.strip()):
-                raise ValueError(f"Cura setting {line.strip()!r} must look like key=value")
-            settings[key.strip()] = value.strip()
+    settings = o.get("settings") or {}
+    if not all(re.fullmatch(r"\w+", k) and isinstance(v, (str, int, float)) for k, v in settings.items()):
+        raise ValueError("The Cura settings could not be read")
     args += [f"--set={k}={v}" for k, v in settings.items()]
     if o.get("printer"):
         args.append(f"--printer={o['printer']}")
@@ -160,6 +144,7 @@ class App:
     def run(self, options):
         if not self.model:
             raise ValueError("Open a model first")
+        Profile(printer=options.get("printer") or None, overrides=options.get("settings") or {}).check()
         model, out = Path(self.model["path"]), None
         stem = source.clean(model.stem)
         n = 1
@@ -217,13 +202,26 @@ class App:
     def setup(self):
         try:
             p = Profile()
-            get = lambda k: p.get(k)
             return {"printer": p.printer, "printers": p.printers,
-                    "bed": [float(get(f"machine_{k}")) for k in ("width", "depth", "height")],
-                    "layer": get("layer_height"), "infill": get("infill_sparse_density"),
-                    "supports": get("support_enable"), "adhesion": get("adhesion_type"), "root": str(self.root)}
+                    "bed": [float(p.get(f"machine_{k}")) for k in ("width", "depth", "height")], "root": str(self.root)}
         except (CuraError, OSError, KeyError, ValueError) as err:
             return {"error": str(err), "printers": [], "bed": [220, 220, 250], "root": str(self.root)}
+
+    def settings(self, o):
+        """Cura's print settings with the changes applied; settings that follow a changed one move with it."""
+        changed = o.get("settings") or {}
+        now = Profile(printer=o.get("printer") or None, overrides=changed)
+        now.check()
+        before = Profile(printer=now.printer)
+        rows = now.listing()
+        for row in rows:
+            if row["key"] in changed:
+                row["cura"] = before.get(row["key"])
+        return {"rows": rows}
+
+    def save_settings(self, o):
+        profile = Profile(printer=o.get("printer") or None, overrides=o.get("settings") or {})
+        return {"backup": str(profile.save(self.root / "cura-backups"))}
 
     def inside(self, name):
         """A path below the results folder, or None. Nothing else on the computer can be read."""
@@ -309,6 +307,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if url.path == "/api/open":
                 self.app.open(body.get("text", ""))
+            elif url.path == "/api/settings":
+                return self.reply(self.app.settings(body))
+            elif url.path == "/api/save-settings":
+                return self.reply(self.app.save_settings(body))
             elif url.path == "/api/run":
                 self.app.run(body)
             elif url.path == "/api/cancel":
@@ -321,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.reply({"error": "not found"}, status=404)
             self.reply({"ok": True})
-        except (ValueError, TypeError, AttributeError, OSError) as err:
+        except (ValueError, TypeError, AttributeError, OSError, CuraError) as err:
             self.reply({"error": str(err)}, status=400)
 
     def upload(self, length, name):

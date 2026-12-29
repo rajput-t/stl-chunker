@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "stl-chunker"
 version = "0.1.0"
 description = "Cut an oversized STL into printable, doweled parts and slice them with Cura"
+license = { text = "AGPL-3.0" }
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy", "trimesh", "scipy", "networkx", "manifold3d>=3", "pymeshfix", "lxml", "cascadio"]
 

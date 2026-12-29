@@ -21,13 +21,17 @@ canvas{cursor:grab;touch-action:none}
 #drop{display:grid;place-content:center;justify-items:center;gap:12px;text-align:center;padding:24px}
 #drop strong{font-size:1.35rem;font-weight:600}#drop span{color:var(--dim);max-width:44ch}
 body.over #stage{outline:3px dashed var(--mark);outline-offset:-12px}
+#cura{overflow:auto;padding:0 16px 24px;background:var(--bg)}#tools{position:sticky;top:0;background:var(--bg);padding:12px 0;display:flex;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--line);z-index:1}#find{flex:1 1 180px}
+#tools #said{flex-basis:100%;margin:0}#said:empty{display:none}#rows h3{font-size:1rem;margin:22px 0 4px}
+.set{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:4px 20px;padding:9px 0;border-bottom:1px solid var(--line);align-items:start}.set p{margin:2px 0 0;font-size:13.5px;color:var(--dim);max-width:75ch}.set .row input:not([type=checkbox]),.set select{flex:1;width:0}
+.set.changed label{color:var(--mark);font-weight:600}.set .was{grid-column:2;font-size:13.5px}
 aside{border-left:1px solid var(--line);min-height:0;display:flex;flex-direction:column}#scroll{flex:1;overflow-y:auto;min-height:0}#act{border:0;border-top:1px solid var(--line);background:var(--panel)}#act .go{flex:1}#act pre{max-height:140px}
 section{padding:16px;border-bottom:1px solid var(--line)}
 .row{display:flex;gap:8px;align-items:center}.row>input:not([type=checkbox]),.row>select{flex:1}
 .field{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px;align-items:center;margin:8px 0}.field>span,.dim{color:var(--dim)}
 .field input[type=number]{width:100%}.unit{display:flex;gap:6px;align-items:center}.unit input{flex:1;width:0!important}
 .cut{border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0;display:grid;gap:8px}.cut input[type=range]{flex:1}.cut input[type=number]{flex:0 0 82px}
-summary{cursor:pointer;color:var(--dim);padding:4px 0}textarea{width:100%;min-height:70px;font:13px/1.5 Consolas,monospace}
+summary{cursor:pointer;color:var(--dim);padding:4px 0}
 .bad{color:var(--bad)}.list{display:grid;gap:6px;max-height:300px;overflow:auto;margin-top:8px}.list button{text-align:left;white-space:normal;overflow-wrap:anywhere}
 progress{width:100%;height:8px;accent-color:var(--mark)}pre{font:12px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;color:var(--dim);margin:6px 0}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}td,th{text-align:left;padding:5px 8px 5px 0;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:600}
@@ -36,10 +40,11 @@ a{color:var(--mark)}ul{padding-left:18px;margin:6px 0}.name{font-weight:600;over
 </style></head><body>
 <header><h1>stl-chunker</h1><button id="dark" aria-pressed="true">Dark mode</button></header>
 <main id="stage">
- <div id="tabs" role="tablist" hidden><button role="tab" data-tab="model">Model</button><button role="tab" data-tab="parts">Parts</button><button role="tab" data-tab="watch">Watch it print</button></div>
+ <div id="tabs" role="tablist"><button role="tab" data-tab="model">Model</button><button role="tab" data-tab="cura">Cura settings</button><button role="tab" data-tab="parts">Parts</button><button role="tab" data-tab="watch">Watch it print</button></div>
  <div id="show">
   <div id="drop"><strong>Drop a 3D model here</strong><span>STL, 3MF, OBJ, STEP, PLY, OFF, GLB, or a ZIP that holds one. A link or a file path works too.</span><button id="browse">Choose a file</button></div>
   <canvas id="view" tabindex="0" hidden aria-label="3D view of the model. Drag or use the arrow keys to turn, scroll to zoom."></canvas><div id="facts" hidden></div>
+  <div id="cura" hidden><div id="tools"><input id="find" type="search" placeholder="Search settings" aria-label="Search settings"><select id="level" aria-label="Which settings to show"><option value="basic">Basic</option><option value="advanced">Advanced</option><option value="expert">Expert</option><option value="all">All</option><option value="changed">Changed</option></select><button id="undo">Undo changes</button><button id="save">Save to Cura</button><p id="said" role="status"></p></div><div id="rows"></div></div>
   <iframe id="parts" title="Parts pulled apart" hidden></iframe><iframe id="watch" title="Print playback" hidden></iframe>
  </div>
 </main>
@@ -58,19 +63,19 @@ a{color:var(--mark)}ul{padding-left:18px;margin:6px 0}.name{font-weight:600;over
   <div id="cuts"></div><button id="addcut" type="button">Add a cut</button></section>
  <section><h2>Printing</h2>
   <label class="field"><span>Printer in Cura</span><select id="printer"></select></label>
-  <label class="field"><span>Supports</span><select id="supports"><option value="">As set in Cura</option><option value="tree">Tree</option><option value="normal">Normal</option><option value="off">Off</option></select></label>
-  <label class="field"><span>Bed adhesion</span><select id="adhesion"><option value="">As set in Cura</option><option value="none">None</option><option value="skirt">Skirt</option><option value="brim">Brim</option><option value="raft">Raft</option></select></label>
+  <label class="field"><span>Supports</span><select id="supports"><option value="tree">Tree</option><option value="normal">Normal</option><option value="off">Off</option></select></label>
+  <label class="field"><span>Bed adhesion</span><select id="adhesion"><option value="none">None</option><option value="skirt">Skirt</option><option value="brim">Brim</option><option value="raft">Raft</option></select></label>
   <label class="field"><span>Layer height</span><span class="unit"><input id="layer" type="number" min="0.04" max="1" step="any"> mm</span></label>
   <label class="field"><span>Infill</span><span class="unit"><input id="infill" type="number" min="0" max="100" step="any"> %</span></label>
   <label class="field"><span>Thicken a thin shell by</span><span class="unit"><input id="thicken" type="number" min="0" max="50" step="any" value="0"> mm</span></label>
   <p class="dim">Thickening adds wall on the inside only. 9 mm makes room for dowels in a helmet or mask.</p>
-  <details><summary>More settings</summary>
+  <p class="row"><button id="allset" type="button">All Cura settings</button><span id="count" class="dim"></span></p>
+  <details><summary>Cutting and slicing options</summary>
    <div class="field"><span>Largest part</span><span class="unit"><input id="sx" aria-label="Width" type="number" min="41" value="200" step="any"><input id="sy" aria-label="Depth" type="number" min="41" value="200" step="any"><input id="sz" aria-label="Height" type="number" min="41" value="230" step="any"> mm</span></div>
    <label class="field"><span>Gap around dowels</span><span class="unit"><input id="clearance" type="number" min="0" max="2" step="any" value="0.2"> mm</span></label>
    <label class="field"><span>Simplify within</span><span class="unit"><input id="detail" type="number" min="0" max="5" step="any" value="0.05"> mm</span></label>
    <label class="field"><span>Parts sliced at once</span><input id="jobs" type="number" min="1" max="16" value="2"></label>
-   <label class="row"><input id="playback" type="checkbox" checked> Make the 3D playback</label>
-   <p><label for="settings">Other Cura settings, one per line</label></p><textarea id="settings" spellcheck="false" placeholder="speed_print=60"></textarea></details>
+   <label class="row"><input id="playback" type="checkbox" checked> Make the 3D playback</label></details>
  </section></fieldset>
  <section id="done" hidden><h2>Result</h2><div id="result"></div></section>
  <section id="past" hidden><h2>Earlier prints</h2><div class="list" id="earlier"></div></section>
@@ -148,8 +153,8 @@ const cutText=c=>{const s=size();return AX[c.axis]+(c.auto?"":"="+(c.at*s[c.axis
 
 // ---- running
 const val=q=>$(q).value;
-const options=plan_only=>({plan_only,scale:scale(),size:limits(),cuts:cuts.map(cutText),printer:val("#printer"),supports:val("#supports"),adhesion:val("#adhesion"),
-  layer:val("#layer"),infill:val("#infill"),thicken:val("#thicken"),clearance:val("#clearance"),detail:val("#detail"),jobs:val("#jobs"),watch:$("#playback").checked,settings:val("#settings")});
+const options=plan_only=>({plan_only,scale:scale(),size:limits(),cuts:cuts.map(cutText),printer:val("#printer"),settings:changes,
+  thicken:val("#thicken"),clearance:val("#clearance"),detail:val("#detail"),jobs:val("#jobs"),watch:$("#playback").checked});
 const start=only=>trouble("#status",async()=>{say("#status","");$("#done").hidden=true;await call("/api/run",options(only));watchTask()});
 $("#plan").onclick=start(true);$("#make").onclick=start(false);
 $("#cancel").onclick=trouble("#status",async()=>{$("#cancel").disabled=true;await call("/api/cancel",{})});
@@ -193,10 +198,41 @@ function results(r){result=r;const box=$("#result"),base="/files/"+encodeURIComp
   const row=make("p",null,"row"),f=make("button","Open the folder"),a=make("a","Joining order and full report");f.onclick=trouble("#status",()=>call("/api/folder",{folder:r.folder}));a.href=base+"assembly.html";a.target="_blank";row.append(f,a);box.append(row);
   $("#parts").src=base+"assembly.html?"+r.when+"#view";$("#watch").removeAttribute("src");tabs()}
 
+// ---- Cura settings: `changes` holds what differs from Cura; the server works out everything that follows from it
+let changes={},rows=[],asked=0;try{changes=JSON.parse(sessionStorage.getItem("changes"))||{}}catch{}
+const tidy=v=>typeof v==="number"?String(+v.toPrecision(6)):Array.isArray(v)?v.join(", "):String(v);
+const now=k=>rows.find(r=>r.key===k)?.value;
+async function refresh(next=changes){const me=++asked;
+  try{const d=await call("/api/settings",{printer:val("#printer"),settings:next});if(me!==asked)return true;rows=d.rows;changes=next;try{sessionStorage.setItem("changes",JSON.stringify(changes))}catch{}}
+  catch(e){if(me===asked){say("#said",e.message,true);say("#status",e.message,true);showSettings()}return false}
+  say("#said","");say("#status","");showSettings();return true}
+const change=(more,drop=[])=>{const next={...changes};for(const k in more)next[k]=String(more[k]);drop.forEach(k=>delete next[k]);return refresh(next)};
+function showSettings(){if(!rows.length)return;
+  $("#supports").value=now("support_enable")?now("support_structure"):"off";$("#adhesion").value=now("adhesion_type");$("#layer").value=tidy(now("layer_height"));$("#infill").value=tidy(now("infill_sparse_density"));
+  const n=Object.keys(changes).length;$("#count").textContent=n?`${n} changed`:"";$("#undo").disabled=$("#save").disabled=!n;
+  const held=document.activeElement?.dataset?.key,words=$("#find").value.toLowerCase().split(/\s+/).filter(Boolean),level=$("#level").value,rank={basic:0,advanced:1,expert:2,all:3},box=$("#rows");
+  const seen=rows.filter(r=>words.length?words.every(w=>(r.label+" "+r.key+" "+r.group).toLowerCase().includes(w)):level==="changed"?r.key in changes:rank[r.level]<=rank[level]).filter(r=>r.used||r.key in changes);
+  const out=[];let group;for(const r of seen){if(r.group!==group)out.push(make("h3",group=r.group));out.push(oneSetting(r))}
+  box.replaceChildren(...(out.length?out:[make("p",level==="changed"&&!words.length?"Nothing has been changed.":"No setting in use matches. Some only appear once a related setting is on.","dim")]));
+  if(held)box.querySelector(`[data-key="${held}"]`)?.focus({preventScroll:true})}
+function oneSetting(r){const d=make("div",null,"set"),a=make("div"),l=make("label",r.label),c=make("div",null,"row");let f;l.htmlFor="s-"+r.key;if(!$("#find").value)a.style.paddingLeft=r.depth*16+"px";a.append(l,make("p",r.about));
+  if(r.type==="enum"){f=make("select");for(const k in r.options)f.add(new Option(r.options[k],k));f.value=r.value}
+  else{f=make("input");if(r.type==="bool"){f.type="checkbox";f.checked=r.value}else{f.type=r.type==="[int]"?"text":"number";if(r.type!=="[int]")f.step=r.type==="int"?1:"any";f.value=tidy(r.value)}}
+  f.id=l.htmlFor;f.dataset.key=r.key;f.onchange=()=>change({[r.key]:r.type==="bool"?f.checked:f.value});c.append(f);if(r.unit)c.append(make("span",r.unit,"dim"));d.append(a,c);
+  if(r.key in changes){d.classList.add("changed");const b=make("button","Undo");b.setAttribute("aria-label","Undo "+r.label);b.onclick=()=>change({},[r.key]);c.append(b);
+    d.append(make("span","In Cura: "+(r.type==="enum"?r.options[r.cura]:r.type==="bool"?(r.cura?"on":"off"):tidy(r.cura)+(r.unit?" "+r.unit:"")),"was dim"))}
+  if(r.unusual)d.append(make("span","Outside the usual range","was bad"));return d}
+$("#find").oninput=$("#level").onchange=showSettings;$("#allset").onclick=()=>choose("cura");$("#undo").onclick=()=>refresh({});
+$("#save").onclick=trouble("#said",async()=>{const n=Object.keys(changes).length,d=await call("/api/save-settings",{printer:val("#printer"),settings:changes});
+  if(await refresh({}))say("#said",`Saved ${n} setting${n===1?"":"s"} to Cura. Your old settings are backed up in ${d.backup}`)});
+$("#printer").onchange=()=>refresh();
+$("#supports").onchange=e=>change(e.target.value==="off"?{support_enable:"false"}:{support_enable:"true",support_structure:e.target.value});
+$("#adhesion").onchange=e=>change({adhesion_type:e.target.value});$("#layer").onchange=e=>change({layer_height:e.target.value});$("#infill").onchange=e=>change({infill_sparse_density:e.target.value});
+
 // ---- tabs
-function tabs(){$("#tabs").hidden=!result;for(const b of $("#tabs").children)b.hidden=b.dataset.tab==="watch"?!(result&&result.watch):b.dataset.tab==="model"&&!model}
+function tabs(){for(const b of $("#tabs").children)b.hidden=b.dataset.tab==="watch"?!(result&&result.watch):b.dataset.tab==="parts"&&!result}
 function choose(t){tab=t;for(const b of $("#tabs").children)b.setAttribute("aria-selected",b.dataset.tab===t);
-  $("#drop").hidden=!!model||t!=="model";$("#view").hidden=$("#facts").hidden=!model||t!=="model";$("#parts").hidden=t!=="parts";$("#watch").hidden=t!=="watch";
+  $("#drop").hidden=!!model||t!=="model";$("#view").hidden=$("#facts").hidden=!model||t!=="model";$("#cura").hidden=t!=="cura";$("#parts").hidden=t!=="parts";$("#watch").hidden=t!=="watch";
   if(t==="watch"&&!$("#watch").getAttribute("src"))$("#watch").src="/files/"+encodeURIComponent(result.folder)+"/watch.html?"+result.when;
   if(t!=="watch"&&$("#watch").getAttribute("src"))$("#watch").removeAttribute("src");   // playback keeps the graphics card busy
   view.draw()}
@@ -248,7 +284,7 @@ async function past(){setup=await call("/api/setup");const l=$("#earlier");l.rep
     b.onclick=()=>{say("#status","");results(r);choose("parts");$("#done").scrollIntoView({block:"start"})};l.append(b)})}
 trouble("#status",async()=>{dark(store.get("dark")!=="0");await past();
   setup.printers.forEach(p=>$("#printer").add(new Option(p,p)));$("#printer").value=setup.printer||"";
-  if(setup.error)say("#status",setup.error,true);else{$("#layer").placeholder=`Cura: ${setup.layer}`;$("#infill").placeholder=`Cura: ${setup.infill}`;
+  if(setup.error)say("#status",setup.error,true);else{
     ["#sx","#sy","#sz"].forEach((q,i)=>{$(q).max=setup.bed[i];if(+$(q).value>setup.bed[i])$(q).value=setup.bed[i]})}
-  buttons();watchTask()})();
+  tabs();choose("model");buttons();if(!setup.error)await refresh();watchTask()})();
 </script></body></html>
